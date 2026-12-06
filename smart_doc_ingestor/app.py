@@ -1,6 +1,7 @@
 import argparse
 from pathlib import Path
 
+from smart_document_ingestion.config import PROJECT_ROOT
 from smart_document_ingestion.ingestion import ingest_directory, ingest_file
 from smart_document_ingestion.query import query_documents
 from smart_document_ingestion.vector_store import replace_source_nodes
@@ -22,8 +23,12 @@ def main() -> None:
 
     arguments = parser.parse_args()
     if arguments.command == "ingest":
-        if arguments.path.is_dir():
-            nodes, skipped_files = ingest_directory(arguments.path)
+        input_path = arguments.path
+        if not input_path.is_absolute():
+            input_path = PROJECT_ROOT / input_path
+
+        if input_path.is_dir():
+            nodes, skipped_files = ingest_directory(input_path)
             node_count = replace_source_nodes(nodes)
             print(
                 f"Indexed {node_count} nodes from "
@@ -31,12 +36,12 @@ def main() -> None:
             )
             if skipped_files:
                 print("Skipped unsupported files: " + ", ".join(skipped_files))
-        elif arguments.path.is_file():
-            nodes = ingest_file(arguments.path, arguments.path.name)
+        elif input_path.is_file():
+            nodes = ingest_file(input_path, input_path.name)
             node_count = replace_source_nodes(nodes)
-            print(f"Indexed {node_count} nodes from {arguments.path.name}.")
+            print(f"Indexed {node_count} nodes from {input_path.name}.")
         else:
-            raise FileNotFoundError(f"File or folder not found: {arguments.path}")
+            raise FileNotFoundError(f"File or folder not found: {input_path}")
     else:
         response = query_documents(arguments.question)
         print(response)

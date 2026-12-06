@@ -36,11 +36,14 @@ default. Set `OPENAI_LLM_MODEL` if you intended a different nano model ID.
 
 ## Use
 
+Run these commands from the `smart_doc_ingestor` directory:
+
 ```powershell
 python app.py ingest data
 python app.py query "What is the main idea?"
 ```
 
+Relative paths passed to `ingest` are resolved from this project directory.
 The ingest command scans the given folder and its subfolders, indexing all PDF,
 HTML, Markdown, and Python files it finds. Unsupported files are reported and
 skipped. A single supported file path can also be passed instead of a folder.
