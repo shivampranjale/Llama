@@ -1,0 +1,373 @@
+===== CODE CELL 1 (Python) =====
+```python
+from llama_index.core import Document, StorageContext, VectorStoreIndex
+```
+
+===== MARKDOWN CELL 2 =====
+Data Ingestion
+
+===== CODE CELL 3 (Python) =====
+```python
+from llama_index.core import SimpleDirectoryReader
+```
+
+===== CODE CELL 4 (Python) =====
+```python
+documents = SimpleDirectoryReader('./data/').load_data()
+```
+
+===== CODE CELL 5 (Python) =====
+```python
+from llama_index.core.node_parser import HierarchicalNodeParser, get_leaf_nodes
+```
+
+===== CODE CELL 6 (Python) =====
+```python
+# 1. Define hierarchy from largest parent to smallest leaf chunk
+node_parser = HierarchicalNodeParser.from_defaults(
+    chunk_sizes=[2048, 512, 128]
+)
+```
+
+===== CODE CELL 7 (Python) =====
+```python
+# 2. Parse documents into all nodes (parents + leaves)
+all_nodes = node_parser.get_nodes_from_documents(documents)
+```
+
+===== CODE CELL 8 (Python) =====
+```python
+# 3. Extract only the smallest leaf nodes for vector indexing
+leaf_nodes = get_leaf_nodes(all_nodes)
+```
+
+===== CODE CELL 9 (Python) =====
+```python
+# 4. Store all nodes in the docstore, but build the vector index on leaf_nodes
+storage_context = StorageContext.from_defaults()
+storage_context.docstore.add_documents(all_nodes)
+```
+
+===== CODE CELL 10 (Python) =====
+```python
+import os
+from dotenv import load_dotenv, find_dotenv
+load_dotenv(r'D:\Llama_Index\.env')
+
+OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]
+```
+
+===== CODE CELL 11 (Python) =====
+```python
+from llama_index.embeddings.openai import OpenAIEmbedding
+# Define embedding model with OpenAI Embedding
+embed_model = OpenAIEmbedding(model='text-embedding-3-small', api_key=OPENAI_API_KEY)
+```
+
+===== CODE CELL 12 (Python) =====
+```python
+import chromadb
+from llama_index.core import StorageContext
+from llama_index.vector_stores.chroma import ChromaVectorStore
+```
+
+===== CODE CELL 13 (Python) =====
+```python
+db = chromadb.PersistentClient(path="./chroma_db")
+chroma_collection = db.get_or_create_collection("quickstart")
+
+vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
+# storage_context = StorageContext.from_defaults(vector_store=vector_store)
+
+index = VectorStoreIndex(
+    leaf_nodes,
+    storage_context=storage_context,
+    embed_model=embed_model,
+)
+
+print("Stored vectors:", chroma_collection.count())
+```
+
+===== CODE CELL 14 (Python) =====
+```python
+index = VectorStoreIndex(leaf_nodes, storage_context=storage_context, embed_model=embed_model)
+```
+
+===== CODE CELL 15 (Python) =====
+```python
+from llama_index.core import Settings
+from llama_index.llms.openai import OpenAI
+from llama_index.llms.openai import utils as openai_utils
+
+# Add GPT-6 Luna to the model metadata used by LlamaIndex 0.12.3.
+openai_utils.ALL_AVAILABLE_MODELS["gpt-6-luna"] = 1_050_000
+openai_utils.CHAT_MODELS["gpt-6-luna"] = 1_050_000
+
+llm_query = OpenAI(
+    model="gpt-6-luna",
+    temperature=1.0,
+    additional_kwargs={"reasoning_effort": "low"},
+)
+llm_eval = OpenAI(
+    model="gpt-6-luna",
+    temperature=1.0,
+    additional_kwargs={"reasoning_effort": "high"},
+)
+
+Settings.llm = llm_query
+query_engine = index.as_query_engine(llm=llm_query)
+```
+
+===== CODE CELL 16 (Python) =====
+```python
+records = chroma_collection.get(include=["embeddings"])
+vectors = records["embeddings"]
+
+print("Stored vectors:", len(vectors))
+print("Vector dimensions:", len(vectors[0]) if len(vectors) else "none")
+```
+
+===== CODE CELL 17 (Python) =====
+```python
+from llama_index.core.llama_dataset.generator import RagDatasetGenerator
+```
+
+===== CODE CELL 18 (Python) =====
+```python
+from llama_index.core.retrievers import AutoMergingRetriever
+```
+
+===== CODE CELL 19 (Python) =====
+```python
+base_retriever = index.as_retriever(similarity_top_k=6)
+retriever = AutoMergingRetriever(base_retriever, storage_context, verbose=True)
+```
+
+===== CODE CELL 20 (Python) =====
+```python
+# nodes = retriever.retrieve(query)
+# print(50*'#')
+# base_nodes = base_retriever.retrieve(query)
+```
+
+===== CODE CELL 21 (Python) =====
+```python
+# chat_engine = index.as_chat_engine(chat_mode="best", verbose=True, llm=llm)
+```
+
+===== CODE CELL 22 (Python) =====
+```python
+# while True:
+#     user_input = input("You: ")
+#     if user_input.lower() in {"exit","end"}:
+#         break
+#     response = chat_engine.chat(user_input)
+#     print(f"Assistant: {response}\n")
+```
+
+===== MARKDOWN CELL 23 =====
+### Generate evaluation dataset
+
+===== CODE CELL 24 (Python) =====
+```python
+data_generator = RagDatasetGenerator.from_documents(
+    documents,
+    llm=llm_eval,
+    num_questions_per_chunk=2,
+)
+```
+
+===== CODE CELL 25 (Python) =====
+```python
+eval_dataset = await data_generator.agenerate_dataset_from_nodes()
+```
+
+===== CODE CELL 26 (Python) =====
+```python
+print(f"Question: {eval_dataset.examples[0].query}")
+print(f"Question: {eval_dataset.examples[0].reference_answer}")
+```
+
+===== CODE CELL 27 (Python) =====
+```python
+eval_questions = [example.query for example in eval_dataset.examples]
+eval_answers = [example.reference_answer for example in eval_dataset.examples]
+```
+
+===== MARKDOWN CELL 28 =====
+### Evaluate the query response
+
+===== MARKDOWN CELL 29 =====
+we will freeze the eval query for synchronous testing
+
+===== CODE CELL 30 (Python) =====
+```python
+eval_query = eval_questions[0]
+```
+
+===== CODE CELL 31 (Python) =====
+```python
+from llama_index.core.evaluation import (
+    FaithfulnessEvaluator,
+    RelevancyEvaluator,
+    CorrectnessEvaluator,
+    RetrieverEvaluator,
+    generate_question_context_pairs,
+    EmbeddingQAFinetuneDataset
+)
+```
+
+===== CODE CELL 32 (Python) =====
+```python
+relevancy_evaluator = RelevancyEvaluator(llm=llm_eval)
+```
+
+===== CODE CELL 33 (Python) =====
+```python
+response_vector = query_engine.query(eval_query)
+```
+
+===== CODE CELL 34 (Python) =====
+```python
+print(f"Query model: {llm_query.model} (reasoning_effort=low)")
+print(f"Evaluation model: {llm_eval.model} (reasoning_effort=high)")
+```
+
+===== CODE CELL 35 (Python) =====
+```python
+# Create Query Engine with similarity_top_k=3
+query_engine = index.as_query_engine(similarity_top_k=3)
+
+# Create response
+response_vector = query_engine.query(eval_query)
+
+# Evaluate with each source node
+eval_source_result_full = [
+    relevancy_evaluator.evaluate(
+        query=eval_query,
+        response=response_vector.response,
+        contexts=[source_node.get_content()],
+    )
+    for source_node in response_vector.source_nodes
+]
+
+# Evaluation result
+eval_source_result = [
+    "Pass" if result.passing else "Fail" for result in eval_source_result_full
+]
+```
+
+===== CODE CELL 36 (Python) =====
+```python
+eval_source_result
+```
+
+===== CODE CELL 37 (Python) =====
+```python
+faithfulness_evaluator = FaithfulnessEvaluator(llm=llm_eval)
+```
+
+===== CODE CELL 38 (Python) =====
+```python
+eval_result = faithfulness_evaluator.evaluate_response(response=response_vector)
+```
+
+===== CODE CELL 39 (Python) =====
+```python
+eval_result.feedback
+```
+
+===== CODE CELL 40 (Python) =====
+```python
+eval_result.passing
+```
+
+===== CODE CELL 41 (Python) =====
+```python
+eval_result.score
+```
+
+===== MARKDOWN CELL 42 =====
+## Correctness Evaluator
+
+Evaluates the relevance and correctness of a generated answer against a reference answer.
+
+===== CODE CELL 43 (Python) =====
+```python
+correctness_evaluator = CorrectnessEvaluator(llm=llm_eval)
+```
+
+===== CODE CELL 44 (Python) =====
+```python
+eval_reference_answer = eval_answers[0]
+
+correctness_result = correctness_evaluator.evaluate(
+    query=eval_query,
+    response=response_vector.response,
+    reference=eval_reference_answer,
+)
+```
+
+===== CODE CELL 45 (Python) =====
+```python
+correctness_result.score
+```
+
+===== CODE CELL 46 (Python) =====
+```python
+correctness_result.passing
+```
+
+===== CODE CELL 47 (Python) =====
+```python
+correctness_result.feedback
+```
+
+===== MARKDOWN CELL 48 =====
+## BatchEvalRunner - Run Evaluations in batch manner.
+
+===== CODE CELL 49 (Python) =====
+```python
+from llama_index.core.evaluation import BatchEvalRunner
+
+runner = BatchEvalRunner(
+    {
+     "faithfulness": faithfulness_evaluator,
+     "relevancy": relevancy_evaluator,
+     "correctness": correctness_evaluator
+     },
+    workers=8,
+)
+
+eval_results = await runner.aevaluate_queries(
+    query_engine, queries=eval_questions, reference = eval_answers
+)
+```
+
+===== CODE CELL 50 (Python) =====
+```python
+def get_eval_results(key, eval_results):
+    results = eval_results[key]
+    correct = 0
+    for result in results:
+        if result.passing:
+            correct += 1
+    score = correct / len(results)
+    print(f"{key} Score: {score}")
+    return score
+```
+
+===== CODE CELL 51 (Python) =====
+```python
+_ = get_eval_results("faithfulness", eval_results)
+```
+
+===== CODE CELL 52 (Python) =====
+```python
+_ = get_eval_results("relevancy", eval_results)
+```
+
+===== CODE CELL 53 (Python) =====
+```python
+_ = get_eval_results("correctness", eval_results)
+```

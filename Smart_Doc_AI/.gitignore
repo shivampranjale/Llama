@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local vector database and generated documents
+/.chroma_db/
+/chroma_db/
+/data/*
+!/data/.gitkeep
+
+# Notebook runtime files
+.ipynb_checkpoints/
