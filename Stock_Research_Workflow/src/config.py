@@ -36,7 +36,7 @@ def _optional_rate(name: str) -> float | None:
 
 def load_settings() -> Settings:
     """Load configuration without requiring credentials for data-only use."""
-    workspace_env = Path(__file__).resolve().parents[2] / ".env"
+    workspace_env = Path(__file__).resolve().parents[3] / ".env"
     load_dotenv(workspace_env)
     return Settings(
         openai_api_key=os.getenv("OPENAI_API_KEY") or None,

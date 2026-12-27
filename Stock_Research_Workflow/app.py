@@ -6,10 +6,11 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from src.config import load_settings
 from src.graph import create_research_graph
+from src.persistence import get_session_store
 from src.tools.market_overview import Market, fetch_market_overview
 from src.tools.stock_search import search_securities
 from src.ui import show_comparison, show_stock_analysis
@@ -127,10 +128,6 @@ def _show_market_overview(
     )
 
 
-def _research_result() -> dict[str, Any] | None:
-    return st.session_state.get("research_result")
-
-
 def _format_security(security: dict[str, Any]) -> str:
     return (
         f"{security['symbol']} — {security.get('name', 'N/A')} "
@@ -139,7 +136,41 @@ def _format_security(security: dict[str, Any]) -> str:
 
 
 settings = load_settings()
-research_graph = create_research_graph(settings)
+session_store = get_session_store()
+if not st.session_state.get("authenticated_username_key"):
+    with st.container(key="sticky-app-heading"):
+        st.title("AI Stock Research & Comparison Agent")
+        st.caption("Sign in with a local username to access your saved sessions.")
+    with st.form("username-login"):
+        username_input = st.text_input("Username")
+        st.caption(
+            "Username-only sign-in identifies a local profile; it does not verify "
+            "identity or protect data with a password."
+        )
+        login_submitted = st.form_submit_button("Log in")
+    if login_submitted:
+        try:
+            user = session_store.get_or_create_user(username_input)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.session_state["authenticated_username_key"] = user.username_key
+            st.session_state["authenticated_username"] = user.username
+            st.rerun()
+    st.stop()
+
+username_key = st.session_state["authenticated_username_key"]
+username = st.session_state["authenticated_username"]
+sessions = session_store.list_sessions(username_key)
+if not sessions:
+    sessions = [session_store.create_session(username_key)]
+sessions_by_id = {session.session_id: session for session in sessions}
+if st.session_state.get("active_session_id") not in sessions_by_id:
+    st.session_state["active_session_id"] = sessions[0].session_id
+
+research_graph = create_research_graph(
+    settings, checkpointer=session_store.checkpointer
+)
 
 with st.container(key="sticky-app-heading"):
     st.title("AI Stock Research & Comparison Agent")
@@ -149,6 +180,26 @@ with st.container(key="sticky-app-heading"):
     )
 
 with st.sidebar:
+    st.caption(f"Signed in as **{username}**")
+    if st.button("Log out", width="stretch"):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
+
+    st.subheader("Research sessions")
+    if st.button("New session", width="stretch"):
+        new_session = session_store.create_session(username_key)
+        st.session_state["active_session_id"] = new_session.session_id
+        st.rerun()
+
+    active_session_id = st.selectbox(
+        "Saved sessions",
+        options=list(sessions_by_id),
+        format_func=lambda session_id: sessions_by_id[session_id].title,
+        key="active_session_id",
+    )
+    thread_config = {"configurable": {"thread_id": active_session_id}}
+
     st.header("Research")
     search_query = st.text_input("Find a company or ticker", key="security_search")
     if st.button("Search securities", width="stretch"):
@@ -203,14 +254,18 @@ with st.sidebar:
         identifiers = research_identifiers(identifiers_text, selected_symbols)
         with st.spinner("Resolving securities and gathering research evidence..."):
             try:
-                st.session_state["research_result"] = research_graph.invoke(
+                research_graph.invoke(
                     {
                         "query": question,
                         "identifiers": identifiers,
                         "messages": [HumanMessage(content=question)],
-                    }
+                    },
+                    config=thread_config,
                 )
-                status = st.session_state["research_result"].get("status")
+                session_store.update_session(
+                    username_key, active_session_id, question
+                )
+                status = research_graph.get_state(thread_config).values.get("status")
                 if status == "completed":
                     st.success(
                         f"Research completed for {', '.join(identifiers)}. "
@@ -218,20 +273,38 @@ with st.sidebar:
                     )
                 else:
                     st.warning(
-                        st.session_state["research_result"].get(
-                            "report",
-                            f"Research finished with status: {status or 'unknown'}.",
+                        research_graph.get_state(thread_config).values.get(
+                            "report", f"Research finished with status: {status or 'unknown'}."
                         )
                     )
             except APP_ERRORS as exc:
                 st.error(f"Research workflow failed: {exc}")
 
-result = _research_result()
+thread_state = research_graph.get_state(thread_config).values
+result = thread_state if thread_state.get("status") else None
 dashboard_tab, analysis_tab, comparison_tab, report_tab, observability_tab = st.tabs(
     ["Dashboard", "Stock Analysis", "Comparison", "Research Report", "Observability"]
 )
 
 with dashboard_tab:
+    with st.expander("Conversation history", expanded=False):
+        messages = thread_state.get("messages", [])
+        visible_messages = [
+            message
+            for message in messages
+            if isinstance(message, HumanMessage)
+            or (
+                isinstance(message, AIMessage)
+                and not getattr(message, "tool_calls", None)
+            )
+        ]
+        if visible_messages:
+            for message in visible_messages:
+                role = "You" if isinstance(message, HumanMessage) else "Assistant"
+                st.markdown(f"**{role}:** {message.content}")
+        else:
+            st.info("This session has no conversation yet.")
+
     market_selection = st.radio(
         "Equity market",
         ["US Equities", "NSE Equities"],
