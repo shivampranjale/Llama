@@ -1,5 +1,6 @@
 .env
 .venv/
+.stock_research/
 __pycache__/
 .pytest_cache/
 .ruff_cache/

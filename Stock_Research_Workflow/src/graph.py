@@ -41,6 +41,7 @@ def create_research_graph(
     security_resolver: Callable[[str], dict[str, Any]] = resolve_security,
     market_fetcher: Callable[[str], dict[str, Any]] = collect_market_data,
     news_fetcher: Callable[[str], dict[str, Any]] | None = None,
+    checkpointer: Any | None = None,
 ) -> Any:
     """Create a compiled workflow with injectable provider functions for tests."""
     settings = settings or load_settings()
@@ -93,13 +94,23 @@ def create_research_graph(
     tools = [fetch_market_data_tool, fetch_company_news_tool]
 
     def router_node(state: ResearchState) -> dict[str, Any]:
-        return route_query(state)
+        routing_state = {**state, "warnings": [], "trace": []}
+        return {
+            **route_query(routing_state),
+            "securities": [],
+            "market_data": {},
+            "technicals": {},
+            "news": {},
+            "comparison": {},
+            "report": "",
+            "sources": [],
+            "token_usage": {},
+        }
 
     def route_by_intent(state: ResearchState) -> str:
         return state.get("intent", "general")
 
     def general_answer_node(state: ResearchState) -> dict[str, Any]:
-        query = state.get("query", "")
         if model is None:
             answer = (
                 "General LLM response is unavailable because OPENAI_API_KEY is not "
@@ -111,10 +122,7 @@ def create_research_graph(
         else:
             try:
                 response = model.invoke(
-                    [
-                        SystemMessage(content=GENERAL_SYSTEM_PROMPT),
-                        HumanMessage(content=query),
-                    ]
+                    [SystemMessage(content=GENERAL_SYSTEM_PROMPT), *_conversation_history(state)]
                 )
                 answer = _message_text(response.content)
                 usage = _token_usage(response, settings)
@@ -163,6 +171,7 @@ def create_research_graph(
                     "warnings": warnings,
                     "trace": trace,
                     "report": str(exc),
+                    "messages": [AIMessage(content=str(exc))],
                     "status": "clarification_required",
                 }
             except PROVIDER_ERRORS as exc:
@@ -188,6 +197,7 @@ def create_research_graph(
             "warnings": warnings,
             "trace": trace,
             "report": report,
+            "messages": [AIMessage(content=report)] if report else [],
             "status": status,
         }
 
@@ -339,6 +349,7 @@ def create_research_graph(
         )
         return {
             "report": report,
+            "messages": [AIMessage(content=report)],
             "warnings": warnings,
             "status": "completed",
             "trace": append_trace(
@@ -383,7 +394,20 @@ def create_research_graph(
     builder.add_edge("report_generator", "report_validator")
     builder.add_edge("report_validator", END)
     builder.set_entry_point("query_router")
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _conversation_history(state: ResearchState) -> list[HumanMessage | AIMessage]:
+    history = [
+        message
+        for message in state.get("messages", [])
+        if isinstance(message, (HumanMessage, AIMessage))
+        and not getattr(message, "tool_calls", None)
+    ]
+    query = state.get("query", "")
+    if not history or not isinstance(history[-1], HumanMessage):
+        history.append(HumanMessage(content=query))
+    return history
 
 
 def _message_text(content: Any) -> str:
